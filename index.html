@@ -1,0 +1,112 @@
+<!doctype html>
+<!-- OpenCube Solver. MIT License. Copyright (c) 2026 Jonathan R. Bacolod.
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions: The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+Solver: cubejs by Petri Lehtinen and contributors (MIT). -->
+<html lang="en"><head><meta charset="utf-8">
+<title>OpenCube Solver</title>
+<meta name="claude:search" content="An open-source solver for the 3x3 twisty puzzle cube. Enter sticker colors by hand or from photos, then follow the solution move by move on a rotatable 3D cube.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<style>
+:root{--bg:#e6ebf2;--ink:#18233a;--panel:#fff;--line:#b7c1d3;--go:#3346c8;--gt:#fff;color-scheme:light;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#141a29;--ink:#e8ecf6;--panel:#202940;--line:#46536f;--go:#9aa8ff;--gt:#10162a;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#141a29;--ink:#e8ecf6;--panel:#202940;--line:#46536f;--go:#9aa8ff;--gt:#10162a;color-scheme:dark}
+body{margin:0 auto;max-width:460px;padding:14px;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif}
+h1{font-size:1.5rem;margin:0}canvas{width:100%;aspect-ratio:1;touch-action:none;display:block}
+button,.file{font:inherit;padding:9px 12px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink);cursor:pointer}
+.go{background:var(--go);color:var(--gt);border-color:var(--go);font-weight:700}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}
+#net{display:grid;grid-template-columns:repeat(12,1fr);gap:2px}
+#net button{aspect-ratio:1;padding:0;border-radius:3px;color:#000;font-size:.6rem}
+#pal button{width:40px;height:40px;color:#000}#pal .on{outline:3px solid var(--go);outline-offset:2px}
+#moves span{padding:2px 6px;border-radius:4px}#moves .on{background:var(--go);color:var(--gt)}
+input[type=range]{flex:1}select{font:inherit;padding:8px}
+</style></head><body>
+<h1>OpenCube Solver</h1>
+<canvas id="c" aria-label="3D cube, drag to rotate"></canvas>
+<div class="row"><label for="zoom">Zoom</label><input id="zoom" type="range" min="60" max="140" value="100"><button id="view">Reset view</button></div>
+<p id="msg" role="status">Hold the cube with white on top and green facing you. Then pick a color and tap the stickers.</p>
+<div class="row"><button id="solve" class="go">Solve cube</button><button id="prev">Back</button><button id="next">Next move</button><button id="play">Play</button></div>
+<div id="moves" class="row"></div>
+<div class="row"><label for="speed">Speed</label><input id="speed" type="range" min="1" max="10" value="4"></div>
+<div id="pal" class="row"></div>
+<div id="net"></div>
+<div class="row"><select id="face" aria-label="Face to photograph"></select><label class="file">Take photo of face<input id="photo" type="file" accept="image/*" capture="environment" hidden></label></div>
+<p id="hint"></p>
+<div class="row"><button id="clear">Clear colors</button><button id="demo">Scramble for me</button></div>
+<p><small>Free and open source under the MIT License (full text in the page source). Solving uses cubejs, also MIT. Photos stay on your device.</small></p>
+<script src="https://cdn.jsdelivr.net/npm/cubejs@1.3.2/lib/cube.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/cubejs@1.3.2/lib/solve.js"></script>
+<script>
+const $=id=>document.getElementById(id),F='URFDLB',NAME=['White','Red','Green','Yellow','Orange','Blue'],
+HEX=['#f7f7f2','#d7263d','#14a35a','#ffd60a','#ff8a1f','#2563d9'],N=[[0,1,0],[1,0,0],[0,0,1],[0,-1,0],[-1,0,0],[0,0,-1]],
+POS=[(a,b)=>[a,1,b],(a,b)=>[1,-b,-a],(a,b)=>[a,-b,1],(a,b)=>[a,-1,-b],(a,b)=>[-1,-b,a],(a,b)=>[-a,-b,-1]];
+let col,sol=[],idx=0,brush=0,anim=null,playing=false,yaw=-.6,pitch=.5,ready=false;
+const clean=()=>Array.from({length:54},(_,i)=>i%9==4?(i-4)/9:-1),solved=()=>Array.from({length:54},(_,i)=>i/9|0);
+let samples={};
+function rot(v,n,t){const c=Math.cos(t),s=Math.sin(t),d=(v[0]*n[0]+v[1]*n[1]+v[2]*n[2])*(1-c);
+ return [v[0]*c+(n[1]*v[2]-n[2]*v[1])*s+n[0]*d,v[1]*c+(n[2]*v[0]-n[0]*v[2])*s+n[1]*d,v[2]*c+(n[0]*v[1]-n[1]*v[0])*s+n[2]*d]}
+const turn=m=>({n:N[F.indexOf(m[0])],a:m[1]=='2'?-Math.PI:m[1]=="'"?Math.PI/2:-Math.PI/2});
+const inLayer=(p,n)=>p[0]*n[0]+p[1]*n[1]+p[2]*n[2]>.5;
+function stickers(){const s=col.map((c,i)=>{const f=i/9|0;return{c,n:N[f],p:POS[f](i%3-1,(i%9/3|0)-1)}});
+ for(const m of sol.slice(0,idx)){const{n,a}=turn(m);for(const k of s)if(inLayer(k.p,n)){k.p=rot(k.p,n,a).map(Math.round);k.n=rot(k.n,n,a).map(Math.round)}}return s}
+const cv=$('c'),g=cv.getContext('2d');
+function draw(){const W=cv.width=cv.height=cv.clientWidth*(devicePixelRatio||1),S=W/6*$('zoom').value/100,q=[];
+ const view=v=>rot(rot(v,[0,1,0],yaw),[1,0,0],pitch);
+ function quad(center,n,fill,mv){let u=[n[1],n[2],n[0]].map(Math.abs),w=[n[2],n[0],n[1]].map(Math.abs);
+  const f=v=>view(mv?rot(v,anim.n,anim.t):v);if(f(n)[2]<=0)return;
+  const pts=h=>[[-h,-h],[h,-h],[h,h],[-h,h]].map(([a,b])=>f(center.map((x,i)=>x+a*u[i]+b*w[i])));
+  q.push({z:f(center)[2],o:pts(.5),i:fill&&pts(.43),fill})}
+ for(const k of stickers())quad(k.p.map((x,i)=>x+k.n[i]*.5),k.n,k.c<0?'#8b93a3':HEX[k.c],anim&&inLayer(k.p,anim.n));
+ if(anim){const n=anim.n,ax=n.findIndex(x=>x);for(let a=-1;a<2;a++)for(let b=-1;b<2;b++){const p=[a,b];p.splice(ax,0,n[ax]*.5);
+  quad(p,n,null,false);quad(p,n.map(x=>-x),null,true)}}
+ const path=(p,c)=>{g.beginPath();p.forEach(v=>g.lineTo(W/2+v[0]*S,W/2-v[1]*S));g.closePath();g.fillStyle=c;g.fill()};
+ q.sort((a,b)=>a.z-b.z).forEach(k=>{path(k.o,'#0c0e14');if(k.i)path(k.i,k.fill)})}
+function ui(){[...$('net').children].forEach(b=>{if(b.dataset.i){const c=col[b.dataset.i];b.style.background=c<0?'var(--panel)':HEX[c];b.textContent=c<0?'':NAME[c][0]}});
+ $('moves').replaceChildren(...sol.map((m,i)=>{const s=document.createElement('span');s.textContent=m;if(i==idx)s.className='on';return s}));
+ $('prev').disabled=!idx;$('next').disabled=$('play').disabled=idx>=sol.length;$('play').textContent=playing?'Pause':'Play';draw()}
+const say=t=>$('msg').textContent=t;
+function edit(){sol=[];idx=0;anim=null;playing=false;ui()}
+function step(d){if(anim||(d>0?idx>=sol.length:!idx))return;
+ const m=sol[d>0?idx:idx-1],{n,a}=turn(m);if(d<0)idx--;let start;const dur=1400/$('speed').value,me=anim={n,t:0};
+ say(`Move ${idx+1} of ${sol.length}: turn the ${['top','right','front','bottom','left','back'][F.indexOf(m[0])]} face ${m[1]=='2'?'twice':m[1]=="'"?'counterclockwise':'clockwise'}, as seen looking at that face.`);
+ requestAnimationFrame(function f(now){if(anim!==me)return;start??=now;const k=Math.min(1,(now-start)/dur);me.t=d>0?a*k:a*(1-k);
+  if(k<1){draw();return requestAnimationFrame(f)}anim=null;if(d>0)idx++;if(idx>=sol.length&&playing){playing=false;say('Solved.')}ui();if(playing)step(1)})}
+function problem(){for(let c=0;c<6;c++){const n=col.filter(x=>x==c).length;if(n!=9)return `${NAME[c]} has ${n} stickers. It needs exactly 9.`}
+ const s=col.map(c=>F[c]).join(''),c=Cube.fromString(s),j=c.toJSON(),sum=a=>a.reduce((x,y)=>x+y,0),
+ par=p=>p.reduce((t,x,i)=>t+p.slice(i+1).filter(y=>y<x).length,0)%2;
+ if(c.asString()!=s||new Set(j.cp).size<8||new Set(j.ep).size<12)return 'A piece has an impossible or repeated color combination. Check the stickers against your cube.';
+ if(sum(j.co)%3||sum(j.eo)%2||par(j.cp)!=par(j.ep))return 'This arrangement cannot be reached by turning. Check the face orientations, or look for a twisted or swapped piece.'}
+$('solve').onclick=()=>{if(typeof Cube=='undefined')return say('The solver did not load. Check your connection and reload.');
+ edit();const e=problem();if(e)return say(e);
+ const s=col.map(c=>F[c]).join('');if(s==[...F].map(c=>c.repeat(9)).join(''))return say('This cube is already solved.');
+ say(ready?'Solving…':'Preparing the solver. This takes a few seconds the first time.');
+ setTimeout(()=>{if(!ready){Cube.initSolver();ready=true}if(col.map(c=>F[c]).join('')!=s)return;
+  sol=Cube.fromString(s).solve().trim().split(/\s+/);idx=0;say(`Solution found: ${sol.length} moves. Keep white on top and green in front.`);ui()},60)};
+$('next').onclick=()=>{playing=false;step(1);ui()};$('prev').onclick=()=>{playing=false;step(-1);ui()};
+$('play').onclick=()=>{playing=!playing;ui();if(playing)step(1)};
+$('clear').onclick=()=>{col=clean();samples={};edit();say('Colors cleared.')};
+$('demo').onclick=()=>{col=solved();sol=[];for(let i=0;i<22;i++)sol.push(F[Math.random()*6|0]+['',"'",'2'][Math.random()*3|0]);
+ idx=sol.length;col=stickers().reduce((o,k)=>{const f=N.findIndex(n=>''+n==''+k.n);for(let i=0;i<9;i++)if(''+POS[f](i%3-1,(i/3|0)-1)==''+k.p)o[f*9+i]=k.c;return o},[]);edit();say('Scrambled. Tap Solve cube.')};
+NAME.forEach((n,c)=>{const b=document.createElement('button');b.style.background=HEX[c];b.textContent=n[0];b.ariaLabel=n;if(!c)b.className='on';
+ b.onclick=()=>{brush=c;[...$('pal').children].forEach(x=>x.className=x==b?'on':'')};$('pal').append(b);$('face').add(new Option(n+' center face',c))});
+[[0,1,4],[4,4,1],[2,4,4],[1,4,7],[5,4,10],[3,7,4]].forEach(([f,r,c])=>{for(let i=0;i<9;i++){const b=document.createElement('button'),k=f*9+i;
+ b.dataset.i=k;b.style.gridArea=`${r+(i/3|0)}/${c+i%3}`;b.ariaLabel=`${NAME[f]} face sticker ${i+1}`;
+ b.onclick=()=>{if(i==4)return;col[k]=brush;edit()};$('net').append(b)}});
+const hint=()=>$('hint').textContent='Fill the frame with one face. Keep '+['blue','white','white','green','white','white'][$('face').value]+' on the upper side of the photo.';
+$('face').onchange=hint;
+const feat=([r,g,b])=>[(r+g+b)/6,r-g,g-b],base=HEX.map(h=>[1,3,5].map(i=>parseInt(h.substr(i,2),16)));
+$('photo').onchange=async e=>{const file=e.target.files[0];if(!file)return;try{
+ const im=await createImageBitmap(file),m=Math.min(im.width,im.height)*.8,t=document.createElement('canvas');t.width=t.height=90;
+ const x=t.getContext('2d');x.drawImage(im,(im.width-m)/2,(im.height-m)/2,m,m,0,0,90,90);
+ samples[$('face').value]=Array.from({length:9},(_,i)=>{const d=x.getImageData(i%3*30+9,(i/3|0)*30+9,12,12).data,s=[0,0,0];
+  for(let j=0;j<d.length;j+=4)for(let k=0;k<3;k++)s[k]+=d[j+k]/144;return s});
+ const ref=base.map((b,c)=>feat(samples[c]?samples[c][4]:b));
+ for(const f in samples)samples[f].forEach((s,i)=>{if(i==4)return;const v=feat(s),d=ref.map(r=>Math.hypot(...r.map((y,k)=>y-v[k])));col[f*9+i]=d.indexOf(Math.min(...d))});
+ edit();say('Photo read. Check the colors below and tap any that are wrong.');
+ $('face').value=(+$('face').value+1)%6;hint()}catch{say('That photo could not be read. Try another one.')}e.target.value=''};
+let last;cv.onpointerdown=e=>{last=e;cv.setPointerCapture(e.pointerId)};cv.onpointerup=cv.onpointercancel=()=>last=null;
+cv.onpointermove=e=>{if(!last)return;yaw+=(e.clientX-last.clientX)/90;pitch=Math.max(-1.5,Math.min(1.5,pitch+(e.clientY-last.clientY)/90));last=e;draw()};
+$('view').onclick=()=>{yaw=-.6;pitch=.5;$('zoom').value=100;draw()};$('zoom').oninput=onresize=draw;
+col=clean();hint();ui();
+</script></body></html>
